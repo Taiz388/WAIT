@@ -1,18 +1,90 @@
-# WMAH
+# World Model Agent Harness (WMAH)
 
-WMAH revises an agent's proposed action using a world-model forecast and a calibrated uncertainty margin. Paired replay routes experience to the agent, the world model, both, or neither.
+In this paper, we propose World Model Agent Harness (WMAH), a harness framework that uses interaction-based trust to help agents decide when to rely on simulations from a world model. In this framework, we define separate trust boundaries for the world model and the agent, allowing the agent to account for the reliability of simulated trajectories in its reasoning. Notably, the harness assigns responsibility for different parts of each failed trajectory to the world model and the agent, enabling the two to co-evolve.
 
-## Core modules
+## Setup
 
-- `wmah/policy.py` scores a single forecast and chooses direct acceptance, verification, or fallback.
-- `wmah/calibration.py` fits the margin from audited training decisions.
-- `wmah/coevolution.py` implements isolated replay, attribution, routing, and validation.
-- `wmah/memory.py` retrieves from two memory stores under a shared token budget.
+Run from the repository root with Python 3.11.
 
-## Integration
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
 
-Use Python 3.10+ and the standard library. Supply your own environment, model outputs, and token counter. Call `fit` on disjoint calibration records, then pass the resulting margin and one forecast per reference action to `revise`. The caller handles action validation, checkpoint restoration, and tool accounting.
+## Controlled experiments
 
-The single-pass defaults use one forecast, a calibration level of 0.20, and up to 16 verification calls. WebShop allows 25 decisions and 50 tool actions. The other environments allow 50 decisions and 100 tool actions.
+Start with the CPU pilot. Use `main` for the full finite-world study.
 
-This repository contains the method core only. Benchmark runners, datasets, weights, and inference services are excluded.
+```bash
+python controlled/run.py --mode pilot
+python controlled/run.py --mode main
+python controlled/run.py --mode online
+python controlled/paired_attribution.py
+python controlled/paired_plot.py
+python controlled/scaling_reuse.py
+```
+
+For the neural transition models, install PyTorch and run both GPU groups before analysis.
+
+```bash
+python -m pip install torch
+python controlled/run.py --mode neural --gpu 0
+python controlled/run.py --mode neural --gpu 1
+python controlled/analyze.py
+python controlled/validate.py
+```
+
+## Agent experiments
+
+### Prepare the environment
+
+Install the dependencies for your benchmark in a dedicated environment. For [ALFWorld](https://github.com/alfworld/alfworld), run
+
+```bash
+python -m pip install -r requirements-agent.txt
+python -m pip install alfworld
+export ALFWORLD_DATA="$PWD/benchmarks/alfworld_data"
+mkdir -p "$ALFWORLD_DATA"
+alfworld-download
+```
+
+| Benchmark | Setup | Evaluation splits |
+| --- | --- | --- |
+| ALFWorld | Commands above | `valid_seen`, `valid_unseen` |
+| [ScienceWorld](https://github.com/allenai/ScienceWorld) | Install Java and `pip install scienceworld` | `test` |
+| [WebShop](https://github.com/princeton-nlp/WebShop) | Clone into `benchmarks/WebShop` and follow the upstream full catalog and search index setup | `test` |
+| [AppWorld](https://github.com/StonyBrookNLP/appworld) | In an isolated environment, run `pip install appworld`, `appworld install` and `appworld download data` | `test_normal`, `test_challenge` |
+
+### Load the models
+
+Download the agent and world model once. The runner loads them on `cuda:0` and `cuda:1` by default. Use `--agent-device` and `--world-device` to change placement.
+
+```bash
+hf download Qwen/Qwen3-8B --local-dir models/agent
+hf download Qwen/Qwen-AgentWorld-35B-A3B --local-dir models/world
+```
+
+### Calibrate and evaluate
+
+Collect training evidence, fit the trust boundary, and evaluate the same model pair on held-out tasks. Calibration requires at least 20 distinct training tasks with verified gains.
+
+```bash
+python -m wmah.experiment collect --benchmark alfworld --limit 120 \
+  --output outputs/train.jsonl
+python -m wmah.experiment fit outputs/train.jsonl outputs/calibration.json
+python -m wmah.experiment evaluate --benchmark alfworld --split valid_seen \
+  --calibration outputs/calibration.json --output outputs/seen.jsonl
+```
+
+### Co-evolution
+
+For each failed training trajectory, save a checkpoint in `outputs/plans.jsonl` with `task_id`, `experience_id`, an `actions` prefix, and a short lesson in `text`. Supply `reference`, `world_plan`, and `agent_plan` as single-action lists. Use separate tasks for calibration, experience collection, and evaluation.
+
+```bash
+python -m wmah.replay --benchmark alfworld outputs/plans.jsonl outputs/experience.jsonl
+python -m wmah.build_memory outputs/experience.jsonl outputs/memory.json --percent 100
+python -m wmah.experiment evaluate --benchmark alfworld --split valid_seen \
+  --calibration outputs/calibration.json --memory outputs/memory.json \
+  --memory-tokens 2000 --output outputs/evolved.jsonl
+```

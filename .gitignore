@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.venv/
+.ruff_cache/
+.env*
+/benchmarks/
+/models/
+/outputs/
+/controlled/results/
+/controlled/figures/
+/controlled/checkpoints/
+*.npz
+*.pt
+*.jsonl
+*.csv
+*.log
+.DS_Store
