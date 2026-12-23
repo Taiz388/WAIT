@@ -4,6 +4,7 @@ import math
 from dataclasses import dataclass
 
 from .appworld import appworld_candidate
+from .methods.boundaries import decide as experimental_gate
 
 DECISION_LIMITS = {"alfworld": 50, "sciworld": 50, "webshop": 25, "appworld": 50}
 AGENT_TOKENS = 1536
@@ -60,12 +61,13 @@ def estimates(data, logprobs):
 
 def decide(gain, uncertainty, q_alpha, remaining, allow_direct=True):
     """Single forecast, so the additional sampling radius is zero."""
-    boundary = max(0.0, uncertainty + max(0.0, q_alpha))
-    if allow_direct and gain > boundary:
-        return "Simulated"
-    if gain > 0 and remaining > 0:
-        return "Verify"
-    return "Fallback"
+    decision = experimental_gate(
+        "wait", gain, uncertainty, q_alpha=max(0.0, q_alpha),
+        verification_budget=remaining,
+    )["decision"]
+    if decision == "Simulated" and not allow_direct:
+        return "Verify" if remaining > 0 else "Fallback"
+    return decision
 
 
 async def revise(

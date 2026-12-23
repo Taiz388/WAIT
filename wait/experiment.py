@@ -3,15 +3,20 @@
 import argparse
 import asyncio
 import json
+import random
 from pathlib import Path
 
-from .auditing import measure_decision
+from .auditing import audit_decisions, measure_decision
 from .calibration import fit
 from .environments import BACKENDS
 from .local import LocalModel
-from .memory import MemoryStore, retrieve_dual
+from .memory import SHARED_MEMORY_TOKENS, MemoryStore, retrieve_dual
 from .policy import AGENT_TOKENS, Budget, estimates, revise
 from .prompts import DOMAIN_INSTRUCTIONS, forecast_prompt
+
+
+SEED = 233
+AUDIT_RATE = 0.10
 
 
 class Replay:
@@ -42,16 +47,15 @@ async def episode(args, env, task, agent, world, calibration, stores):
     history = [{"initial": state["obs"]}]
     decisions = []
     replay = Replay(env, name)
+    ag_mem = wm_mem = ""
+    if stores:
+        a, w = retrieve_dual(
+            *stores, state["obs"], args.memory_tokens, agent.count, world.count
+        )
+        ag_mem, wm_mem = a["text"], w["text"]
     for step in range(budget.steps):
         if state["done"] or budget.tools <= 0:
             break
-        budget.steps -= 1
-        ag_mem = wm_mem = ""
-        if stores:
-            a, w = retrieve_dual(
-                *stores, state["obs"], args.memory_tokens, agent.count, world.count
-            )
-            ag_mem, wm_mem = a["text"], w["text"]
         instruction = (
             DOMAIN_INSTRUCTIONS[name]
             + '\nReturn one JSON object with a single string field "action".'
@@ -71,6 +75,7 @@ async def episode(args, env, task, agent, world, calibration, stores):
             if not reference:
                 raise ValueError
         except (ValueError, KeyError, TypeError, AttributeError):
+            budget.steps -= 1
             history.append(
                 dict(action="", obs="Invalid action format. Return JSON.", invalid=True)
             )
@@ -82,6 +87,20 @@ async def episode(args, env, task, agent, world, calibration, stores):
         except ValueError:
             forecast = {}
         row = dict(decision_id=f"{task}:{step}", verified_gain=None)
+        candidate = forecast.get("cand_action") if isinstance(forecast, dict) else None
+        if isinstance(candidate, str):
+            candidate = candidate.strip()
+        if isinstance(candidate, str) and candidate and candidate != reference:
+            try:
+                _, gain, uncertainty, _ = estimates(forecast, logprobs)
+            except (KeyError, TypeError, ValueError):
+                pass
+            else:
+                if env.validate_action(candidate)["valid"]:
+                    row.update(
+                        S=gain, u=uncertainty, checkpoint=env.snapshot(),
+                        pi0=[reference], pi1=[candidate],
+                    )
 
         async def validate(candidate):
             return env.validate_action(candidate)["valid"]
@@ -106,24 +125,10 @@ async def episode(args, env, task, agent, world, calibration, stores):
         if args.command == "collect":
             # Audit admissible alternatives on training tasks before fitting a gate.
             action, route = reference, "Fallback"
-            candidate = (
-                forecast.get("cand_action") if isinstance(forecast, dict) else None
-            )
-            if (
-                isinstance(candidate, str)
-                and candidate.strip()
-                and candidate.strip() != reference
-                and await validate(candidate)
-            ):
-                try:
-                    _, gain, u, _ = estimates(forecast, logprobs)
-                except (KeyError, TypeError, ValueError):
-                    pass
-                else:
-                    row.update(S=gain, u=u)
-                    await verify(reference, candidate, budget)
-                    if gain > 0:
-                        action, route = candidate, "Simulated"
+            if "checkpoint" in row:
+                await verify(reference, candidate, budget)
+                if row["S"] > 0:
+                    action, route = candidate, "Simulated"
         else:
             action, route = await revise(
                 reference,
@@ -136,19 +141,28 @@ async def episode(args, env, task, agent, world, calibration, stores):
                 verify=verify,
                 visible=context,
             )
+        if action != reference and "checkpoint" not in row:
+            row.update(checkpoint=env.snapshot(), pi0=[reference], pi1=[action])
         row.update(decision=route, accepted=action != reference)
+        budget.steps -= 1
         decisions.append(row)
         state = env.step(action)
         budget.tools -= 1
         history.append(dict(action=action, obs=state["obs"]))
+    result = env.evaluate()
+    if args.command == "evaluate":
+        await audit_decisions(replay, task, decisions, AUDIT_RATE)
+    else:
+        for row in decisions:
+            row.pop("checkpoint", None)
     return dict(
         task_id=task,
         benchmark=name,
         split=args.split,
         status="completed",
-        config=dict(single_pass_1a1wm=True, n_sim=1),
+        config=dict(single_pass_1a1wm=True, n_sim=1, horizon=1, seed=SEED),
         decisions=decisions,
-        **env.evaluate(),
+        **result,
     )
 
 
@@ -176,8 +190,12 @@ def main():
         if command == "evaluate":
             sub.add_argument("--calibration", type=Path, required=True)
             sub.add_argument("--memory", type=Path)
-            sub.add_argument("--memory-tokens", type=int, default=2000)
+            sub.add_argument("--memory-tokens", type=int, default=SHARED_MEMORY_TOKENS)
+            sub.add_argument("--manifest", type=Path)
     args = parser.parse_args()
+    random.seed(SEED)
+    if args.command == "evaluate" and not 0 <= args.memory_tokens <= SHARED_MEMORY_TOKENS:
+        parser.error(f"Shared memory budget must be between 0 and {SHARED_MEMORY_TOKENS}")
     args.output.parent.mkdir(exist_ok=True, parents=True)
     if args.command == "fit":
         rows = [json.loads(line) for line in args.records.read_text().splitlines()]
@@ -202,7 +220,14 @@ def main():
     env = BACKENDS[args.benchmark]()
     env.max_steps = Budget.for_environment(args.benchmark).steps
     try:
-        tasks = env.list_tasks(args.split)[: args.limit]
+        tasks = env.list_tasks(args.split)
+        if args.command == "evaluate" and args.manifest:
+            manifest = json.loads(args.manifest.read_text(encoding="utf8"))
+            required = set(manifest["splits"][f"{args.benchmark}/{args.split}"]["test_ids"])
+            tasks = [row for row in tasks if row["task_id"] in required]
+            if {row["task_id"] for row in tasks} != required or len(tasks) != len(required):
+                parser.error("Evaluation tasks differ from the frozen test split")
+        tasks = tasks[: args.limit]
         if not tasks:
             parser.error("No tasks found. Check the dataset directory.")
         if args.output.exists():

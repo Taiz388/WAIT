@@ -1,4 +1,4 @@
-"""Core WMAH components for frozen-weight agents."""
+"""Core WAIT components for frozen-weight agents."""
 
 from .calibration import fit
 from .policy import Budget, revise

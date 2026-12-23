@@ -1,6 +1,9 @@
 """Local, greedy generation for the agent and the world model."""
 
 
+CONTEXT_TOKENS = 32768
+
+
 class LocalModel:
     def __init__(self, path, device):
         from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -29,7 +32,7 @@ class LocalModel:
             prompt, add_special_tokens=False, return_tensors="pt"
         ).to(self.model.device)
         length = inputs.input_ids.shape[1]
-        limit = min(limit, 32768 - length)
+        limit = min(limit, CONTEXT_TOKENS - length)
         if limit <= 0:
             raise ValueError("Context length exceeded")
         with torch.inference_mode():

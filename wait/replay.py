@@ -11,13 +11,28 @@ from .experiment import Replay
 from .policy import Budget
 
 
-async def collect(benchmark, source, output):
+async def collect(benchmark, source, output, manifest=None):
     backend = BACKENDS[benchmark]()
     backend.max_steps = Budget.for_environment(benchmark).steps
     env = Replay(backend, benchmark)
     seen = set()
     try:
-        train = {row["task_id"] for row in backend.list_tasks("train")}
+        if manifest is None:
+            source_ids = {row["task_id"] for row in backend.list_tasks("train")}
+        else:
+            splits = json.loads(manifest.read_text(encoding="utf8"))["splits"]
+            source_ids = {
+                task_id for cell, split in splits.items()
+                if cell.startswith(benchmark + "/")
+                for task_id in split["source_ids"]
+            }
+            test_ids = {
+                task_id for cell, split in splits.items()
+                if cell.startswith(benchmark + "/")
+                for task_id in split["test_ids"]
+            }
+            if not source_ids or source_ids & test_ids:
+                raise ValueError("Invalid experience source partition")
         with (
             source.open(encoding="utf8") as src,
             output.open("x", encoding="utf8") as dst,
@@ -25,8 +40,8 @@ async def collect(benchmark, source, output):
             for line in src:
                 r = json.loads(line)
                 task = r["task_id"]
-                if task not in train or r["experience_id"] in seen:
-                    raise ValueError("Expected a unique experience from training")
+                if task not in source_ids or r["experience_id"] in seen:
+                    raise ValueError("Expected a unique experience from the source split")
                 seen.add(r["experience_id"])
                 prefix = r["actions"]
                 plans = [r[key] for key in ("reference", "world_plan", "agent_plan")]
@@ -56,11 +71,12 @@ async def collect(benchmark, source, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--benchmark", choices=BACKENDS, required=True)
+    parser.add_argument("--manifest", type=Path)
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     args.output.parent.mkdir(exist_ok=True, parents=True)
-    asyncio.run(collect(args.benchmark, args.source, args.output))
+    asyncio.run(collect(args.benchmark, args.source, args.output, args.manifest))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
-# World Model Agent Harness (WMAH)
+# WAIT: When Can an Agent Trust Its World Model?
 
-In this paper, we propose World Model Agent Harness (WMAH), a harness framework that uses interaction-based trust to help agents decide when to rely on simulations from a world model. In this framework, we define separate trust boundaries for the world model and the agent, allowing the agent to account for the reliability of simulated trajectories in its reasoning. Notably, the harness assigns responsibility for different parts of each failed trajectory to the world model and the agent, enabling the two to co-evolve.
+In this paper, we propose World Model Agent Interaction through Trust (WAIT), a harness framework that uses interaction-based trust to help agents decide when to rely on simulations from a world model. In this framework, we define separate trust boundaries for the world model and the agent, allowing the agent to account for the reliability of simulated trajectories in its reasoning. Notably, the harness assigns responsibility for different parts of each failed trajectory to the world model and the agent, enabling the two to co-evolve.
 
 ## Setup
 
@@ -11,6 +11,8 @@ python -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
+
+The experiment policies are in wait/methods/. The local runner is wait.experiment.
 
 ## Controlled experiments
 
@@ -70,10 +72,10 @@ hf download Qwen/Qwen-AgentWorld-35B-A3B --local-dir models/world
 Collect training evidence, fit the trust boundary, and evaluate the same model pair on held-out tasks. Calibration requires at least 20 distinct training tasks with verified gains.
 
 ```bash
-python -m wmah.experiment collect --benchmark alfworld --limit 120 \
+python -m wait.experiment collect --benchmark alfworld --limit 120 \
   --output outputs/train.jsonl
-python -m wmah.experiment fit outputs/train.jsonl outputs/calibration.json
-python -m wmah.experiment evaluate --benchmark alfworld --split valid_seen \
+python -m wait.experiment fit outputs/train.jsonl outputs/calibration.json
+python -m wait.experiment evaluate --benchmark alfworld --split valid_seen \
   --calibration outputs/calibration.json --output outputs/seen.jsonl
 ```
 
@@ -81,10 +83,14 @@ python -m wmah.experiment evaluate --benchmark alfworld --split valid_seen \
 
 For each failed training trajectory, save a checkpoint in `outputs/plans.jsonl` with `task_id`, `experience_id`, an `actions` prefix, and a short lesson in `text`. Supply `reference`, `world_plan`, and `agent_plan` as single-action lists. Use separate tasks for calibration, experience collection, and evaluation.
 
+For the paper's 60/40 experience split, save the task IDs as a JSON object keyed by benchmark and split, such as `alfworld/valid_seen`. Run the splitter with seed 20261218 and keep the resulting manifest for both replay and evaluation. It groups AppWorld tasks by scenario. The shared memory budget across the agent and world model is 500 tokens per episode.
+
 ```bash
-python -m wmah.replay --benchmark alfworld outputs/plans.jsonl outputs/experience.jsonl
-python -m wmah.build_memory outputs/experience.jsonl outputs/memory.json --percent 100
-python -m wmah.experiment evaluate --benchmark alfworld --split valid_seen \
+python -m wait.splits task_ids.json outputs/experience_split.json
+python -m wait.replay --benchmark alfworld --manifest outputs/experience_split.json \
+  outputs/plans.jsonl outputs/experience.jsonl
+python -m wait.build_memory outputs/experience.jsonl outputs/memory.json --percent 100
+python -m wait.experiment evaluate --benchmark alfworld --split valid_seen \
   --calibration outputs/calibration.json --memory outputs/memory.json \
-  --memory-tokens 2000 --output outputs/evolved.jsonl
+  --manifest outputs/experience_split.json --output outputs/evolved.jsonl
 ```

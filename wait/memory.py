@@ -2,6 +2,8 @@
 
 from .utils import digest
 
+SHARED_MEMORY_TOKENS = 500
+
 
 class MemoryStore:
     def __init__(self, namespace, entries=(), parent=None, version=0):

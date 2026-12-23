@@ -20,7 +20,7 @@ class Base:
         self.task_id = None
         self.actions = []
         self.current = None
-        self.max_steps = int(os.environ.get("WMAH_MAX_STEPS", "50"))
+        self.max_steps = int(os.environ.get("WAIT_MAX_STEPS", "50"))
         self.score = 0.0
         self.success = False
 
@@ -325,8 +325,8 @@ class AppWorldBackend(Base):
         self.close()
         from appworld import AppWorld
 
-        label = re.sub(r"[^a-zA-Z0-9_-]", "_", os.environ.get("WMAH_RUN_LABEL", "eval"))
-        experiment_name = f"wmah_{label}_{os.getpid()}"
+        label = re.sub(r"[^a-zA-Z0-9_-]", "_", os.environ.get("WAIT_RUN_LABEL", "eval"))
+        experiment_name = f"wait_{label}_{os.getpid()}"
         try:
             self.env = AppWorld(
                 task_id=task_id,
